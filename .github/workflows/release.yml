@@ -35,8 +35,10 @@ jobs:
       - name: Lint JS
         run: node --check assets/js/barion-full-pixel.js
 
-      - name: Run SHA-1 test suite
-        run: node tests/sha1.test.mjs
+      - name: Run automated test suites
+        run: |
+          node tests/sha1.test.mjs
+          node tests/pixel.test.mjs
 
       - name: Build installable plugin ZIP
         run: bash scripts/build-zip.sh

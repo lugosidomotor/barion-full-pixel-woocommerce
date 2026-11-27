@@ -9,6 +9,58 @@
   var pageEventsDispatched = false;
   var lastPaymentMethodSent = '';
   var initiatePurchaseSent = false;
+  var DISPATCHED_STORAGE_KEY = 'bfpw_dispatched_event_ids';
+  var MAX_STORED_EVENT_IDS = 100;
+  var dispatchedIdsMemory = [];
+
+  function loadDispatchedEventIds() {
+    try {
+      if (window.sessionStorage) {
+        var raw = window.sessionStorage.getItem(DISPATCHED_STORAGE_KEY);
+        if (raw) {
+          var parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            dispatchedIdsMemory = parsed;
+            return parsed;
+          }
+        }
+      }
+    } catch (e) {
+      // Fall back to in-memory list when sessionStorage is blocked.
+    }
+    return dispatchedIdsMemory;
+  }
+
+  function hasDispatchedEventId(eventId) {
+    if (!eventId) {
+      return false;
+    }
+    var list = loadDispatchedEventIds();
+    return list.indexOf(String(eventId)) !== -1;
+  }
+
+  function markDispatchedEventId(eventId) {
+    if (!eventId) {
+      return;
+    }
+    var id = String(eventId);
+    var list = loadDispatchedEventIds();
+    if (list.indexOf(id) !== -1) {
+      return;
+    }
+    list.push(id);
+    if (list.length > MAX_STORED_EVENT_IDS) {
+      list = list.slice(list.length - MAX_STORED_EVENT_IDS);
+    }
+    dispatchedIdsMemory = list;
+    try {
+      if (window.sessionStorage) {
+        window.sessionStorage.setItem(DISPATCHED_STORAGE_KEY, JSON.stringify(list));
+      }
+    } catch (e) {
+      // Ignore storage quota / privacy mode errors.
+    }
+  }
 
   function debugLog() {
     if (window.bfpwDebug === true && window.console && typeof window.console.debug === 'function') {
@@ -167,10 +219,29 @@
 
   /**
    * Dispatch a Barion Full Pixel event (strictly gated on marketing consent).
+   * When an eventId is supplied (e.g. cart fragment events), deduplicates via sessionStorage.
    */
-  function trackEvent(eventName, payload) {
-    if (!consentGranted || !eventName || !payload) {
+  function trackEvent(eventName, payload, eventId) {
+    if (!eventName || !payload) {
       return;
+    }
+    if (eventId && hasDispatchedEventId(eventId)) {
+      debugLog('Skipping already-dispatched eventId:', eventId, eventName);
+      return;
+    }
+    if (consentGranted === false) {
+      // Discard events generated while marketing consent is explicitly rejected
+      // so stale cached cart fragments do not fire retroactively later.
+      if (eventId) {
+        markDispatchedEventId(eventId);
+      }
+      return;
+    }
+    if (!consentGranted) {
+      return;
+    }
+    if (eventId) {
+      markDispatchedEventId(eventId);
     }
     callBp('track', eventName, payload);
   }
@@ -192,10 +263,12 @@
       for (var i = 0; i < data.events.length; i++) {
         var ev = data.events[i];
         if (ev && ev.event && ev.payload) {
-          trackEvent(ev.event, ev.payload);
+          trackEvent(ev.event, ev.payload, ev.eventId);
         }
       }
     }
+
+    processCartFragmentEvents();
 
     if (data.isCheckout) {
       syncCheckoutEmailAndPayment();
@@ -303,6 +376,8 @@
 
   /**
    * Consume queued addToCart / removeFromCart events embedded in WooCommerce cart fragments.
+   * WooCommerce caches fragments in sessionStorage and replays them on every page load;
+   * eventId deduplication ensures each cart mutation is dispatched strictly once.
    */
   function processCartFragmentEvents() {
     var el = document.getElementById('bfpw-cart-events');
@@ -316,11 +391,13 @@
     try {
       var list = JSON.parse(raw);
       if (Array.isArray(list) && list.length > 0) {
-        el.textContent = '[]';
+        if (consentGranted !== null) {
+          el.textContent = '[]';
+        }
         for (var i = 0; i < list.length; i++) {
           var item = list[i];
           if (item && item.event && item.payload) {
-            trackEvent(item.event, item.payload);
+            trackEvent(item.event, item.payload, item.eventId);
           }
         }
       }

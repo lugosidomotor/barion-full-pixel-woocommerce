@@ -4,7 +4,7 @@ Tags: barion, barion pixel, woocommerce, gdpr, cookieyes, analytics
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 8.0
-Stable tag: 1.0.0
+Stable tag: 1.0.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -29,6 +29,13 @@ Features:
 4. Purge your page cache (e.g., WP Rocket).
 
 == Changelog ==
+
+= 1.0.1 =
+* Fixed duplicate `addToCart` / `removeFromCart` replays from WooCommerce cached `sessionStorage` cart fragments via `eventId` deduplication.
+* Removed disallowed event keys (`totalItemPrice` from `contentView`/`customizeProduct`, `imageUrl` from `addToCart`/`removeFromCart`) to eliminate `bp.js` `Invalid key` error pings.
+* Restricted server-side session queue draining to uncacheable pages (prevents WP Rocket cache pollution).
+* Switched thank-you deduplication persistence to `$order->save_meta_data()`.
+* Hardened inline `<script>` JSON encoding with `JSON_HEX_*` flags.
 
 = 1.0.0 =
 * Initial release.

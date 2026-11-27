@@ -2,6 +2,19 @@
 
 All notable changes to **Barion Full Pixel for WooCommerce** will be documented in this file.
 
+## [1.0.1] - 2026-11-27
+
+### Fixed
+- **Prevented `addToCart` / `removeFromCart` replay duplicates across page loads:** WooCommerce caches cart fragments in `sessionStorage` and replays them on `wc_fragments_loaded`. Queued cart events now include a unique `eventId` and are deduplicated in `sessionStorage` so each cart mutation fires strictly once.
+- **Eliminated `bp.js` `Invalid key` error events:** Scoped product payload properties strictly to live `pixel.barion.com/bp.js` allow-lists per event (`contentView` / `customizeProduct` exclude `totalItemPrice`; `addToCart` / `removeFromCart` exclude `imageUrl`; `contents[]` items include both).
+- **Prevented WP Rocket page-cache pollution:** Session-queued cart events are now drained into inline page HTML only on uncacheable pages (`is_cart()`, `is_checkout()`, `is_user_logged_in()`, or `POST` requests), never on cacheable product/category pages based on `woocommerce_items_in_cart`.
+- **Lighter thank-you page persistence:** Switched order deduplication flag saving from `$order->save()` to `$order->save_meta_data()` to avoid triggering unrelated order-update hooks.
+- **Hardened inline JSON script encoding:** Added `JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT` flags to `wp_json_encode()` for both `window.bfpwPixelData` and `#bfpw-cart-events` to prevent `</script>` / `<!--` breakout (e.g. from search queries).
+
+### Changed
+- Updated `WC tested up to` header to `11.3`.
+- Added automated `tests/pixel.test.mjs` covering multi-page fragment deduplication, GDPR consent gating, and `bp.js` schema allow-list assertions.
+
 ## [1.0.0] - 2026-11-27
 
 ### Added

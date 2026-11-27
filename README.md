@@ -102,12 +102,12 @@ Every event payload is built directly from WooCommerce objects and verified agai
 | **`rejectConsent`** ★ | `bp('consent', ...)` | Marketing consent rejected | — |
 | **`revokeConsent`** | `bp('consent', ...)` | Granted consent later revoked | — |
 | **`setEncryptedEmail`** ★ | `bp('identity', ...)` | Logged-in user, checkout `#billing_email`, thank-you page | 40-char lowercase **SHA-1** hex (never transmits raw email) |
-| **`contentView`** ★ | `bp('track', ...)` | Single product page | `id` (SKU or ID), `contentType: 'Product'`, `name`, `unit`, `unitPrice`, `totalItemPrice`, `currency`, `quantity`, `category`, `imageUrl` |
+| **`contentView`** ★ | `bp('track', ...)` | Single product page | `id` (SKU or ID), `contentType: 'Product'`, `name`, `unit`, `unitPrice`, `currency`, `quantity`, `category`, `imageUrl` |
 | **`customizeProduct`** | `bp('track', ...)` | Variable product variation selected (`found_variation`) | Same product item + `variant` |
 | **`categorySelection`** | `bp('track', ...)` | Product category archive | `id`, `name`, `category` (pipe-delimited hierarchy), `contentType: 'Page'` |
 | **`search`** | `bp('track', ...)` | Storefront search results | `searchString`, `totalResults`, `currency`, `contentType: 'Product'`, `contents[]` (top 20) |
-| **`addToCart`** ★ | `bp('track', ...)` | AJAX & POST add-to-cart (simple + variable) | Full Barion product item + `quantity`, `totalItemPrice` |
-| **`removeFromCart`** | `bp('track', ...)` | Cart & mini-cart item removal | Full Barion product item + removed `quantity` |
+| **`addToCart`** ★ | `bp('track', ...)` | AJAX & POST add-to-cart (simple + variable) | `id`, `contentType`, `name`, `unit`, `unitPrice`, `totalItemPrice`, `currency`, `quantity`, `category`, `variant` (`eventId` deduped) |
+| **`removeFromCart`** | `bp('track', ...)` | Cart & mini-cart item removal | Same cart item payload with removed `quantity` (`eventId` deduped) |
 | **`initiateCheckout`** ★ | `bp('track', ...)` | Checkout page load | `contents[]`, `step: 1`, `revenue`, `currency`, `contentType: 'Product'` |
 | **`addPaymentInfo`** | `bp('track', ...)` | Default & changed payment method on checkout | `contents[]`, `step: 2`, `paymentMethod`, `revenue`, `currency` |
 | **`initiatePurchase`** | `bp('track', ...)` | Checkout `checkout_place_order` submission | `contents[]`, `step: 3`, `revenue`, `currency` |
@@ -172,9 +172,10 @@ add_filter( 'bfpw_is_enabled', '__return_true' );
 ## Building & Testing Locally
 
 ```bash
-# Run JS syntax check and SHA-1 cryptographic test vectors (ASCII + UTF-8)
+# Run JS syntax check and automated test suites (SHA-1, dedup, GDPR gate, bp.js schema)
 node --check assets/js/barion-full-pixel.js
 node tests/sha1.test.mjs
+node tests/pixel.test.mjs
 
 # Build a clean, WordPress-ready plugin ZIP into dist/
 bash scripts/build-zip.sh
