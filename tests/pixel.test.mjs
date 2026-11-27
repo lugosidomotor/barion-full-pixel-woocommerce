@@ -11,13 +11,22 @@ const jsSrc = fs.readFileSync(jsPath, 'utf8');
 const phpSrc = fs.readFileSync(phpPath, 'utf8');
 
 /**
- * Helper: spin up a minimal browser-like VM with shared sessionStorage across "page loads".
+ * Helper: spin up a minimal browser-like VM with shared sessionStorage & localStorage across page loads.
  */
-function simulatePageLoad({ sessionStore, cookie = '', pixelData = {}, fragmentJson = '[]' }) {
+function simulatePageLoad({
+  sessionStore,
+  localStore = {},
+  cookie = '',
+  pixelData = {},
+  fragmentJson = '[]',
+  thankYouJson = null,
+  hasBp = true,
+}) {
   const bpCalls = [];
   const docListeners = {};
   const bodyListeners = {};
   const fragmentEl = { textContent: fragmentJson };
+  const thankYouEl = thankYouJson !== null ? { textContent: thankYouJson } : null;
 
   const jQuery = function (target) {
     return {
@@ -41,24 +50,32 @@ function simulatePageLoad({ sessionStore, cookie = '', pixelData = {}, fragmentJ
       docListeners[ev].push(fn);
     },
     getElementById(id) {
-      return id === 'bfpw-cart-events' ? fragmentEl : null;
+      if (id === 'bfpw-cart-events') return fragmentEl;
+      if (id === 'bfpw-thankyou-data') return thankYouEl;
+      return null;
     },
     querySelector() {
       return null;
     },
   };
 
+  const makeStorage = (store) => ({
+    getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+    setItem: (k, v) => {
+      store[k] = String(v);
+    },
+  });
+
   const windowObj = {
     bfpwPixelData: pixelData,
     jQuery,
-    bp: (...args) => bpCalls.push(args),
-    sessionStorage: {
-      getItem: (k) => (Object.prototype.hasOwnProperty.call(sessionStore, k) ? sessionStore[k] : null),
-      setItem: (k, v) => {
-        sessionStore[k] = String(v);
-      },
-    },
+    sessionStorage: makeStorage(sessionStore),
+    localStorage: makeStorage(localStore),
   };
+
+  if (hasBp) {
+    windowObj.bp = (...args) => bpCalls.push(args);
+  }
 
   const sandbox = {
     window: windowObj,
@@ -92,7 +109,7 @@ function simulatePageLoad({ sessionStore, cookie = '', pixelData = {}, fragmentJ
   };
 }
 
-// 1. Test multi-page WooCommerce cart-fragment replay deduplication
+// 1. Multi-page WooCommerce cart-fragment replay deduplication
 {
   const sharedSessionStorage = {};
   const cachedFragment = JSON.stringify([
@@ -114,13 +131,11 @@ function simulatePageLoad({ sessionStore, cookie = '', pixelData = {}, fragmentJ
 
   const cookie = 'cookieyes-consent=action:yes,advertisement:yes';
 
-  // Page 1: user adds to cart -> fragment arrives and fires addToCart once
   const page1 = simulatePageLoad({ sessionStore: sharedSessionStorage, cookie, fragmentJson: cachedFragment });
   page1.triggerBody('added_to_cart');
   const p1Atc = page1.bpCalls.filter((c) => c[0] === 'track' && c[1] === 'addToCart');
   assert.equal(p1Atc.length, 1, 'Expected exactly 1 addToCart on Page 1');
 
-  // Pages 2, 3, 4: WooCommerce replays the exact same cached fragment on wc_fragments_loaded
   for (let p = 2; p <= 4; p++) {
     const pageN = simulatePageLoad({ sessionStore: sharedSessionStorage, cookie, fragmentJson: cachedFragment });
     pageN.triggerBody('wc_fragments_loaded');
@@ -129,7 +144,7 @@ function simulatePageLoad({ sessionStore, cookie = '', pixelData = {}, fragmentJ
   }
 }
 
-// 2. Test strict GDPR opt-in gate (no marketing events when rejected, immediate stop on revoke)
+// 2. Strict GDPR opt-in gate (no marketing events when rejected, immediate stop on revoke)
 {
   const sharedSessionStorage = {};
   const page = simulatePageLoad({
@@ -143,25 +158,87 @@ function simulatePageLoad({ sessionStore, cookie = '', pixelData = {}, fragmentJ
 
   assert.deepEqual(page.bpCalls, [['consent', 'rejectConsent']], 'Only rejectConsent should fire when advertisement is rejected');
 
-  // Now user accepts marketing via CookieYes update -> grantConsent + identity + contentView fire
   page.triggerDoc('cookieyes_consent_update', { accepted: ['necessary', 'advertisement'] });
   assert.equal(page.bpCalls.filter((c) => c[1] === 'grantConsent').length, 1);
   assert.equal(page.bpCalls.filter((c) => c[1] === 'setEncryptedEmail').length, 1);
   assert.equal(page.bpCalls.filter((c) => c[1] === 'contentView').length, 1);
 
-  // User revokes consent -> revokeConsent + rejectConsent fire
   page.triggerDoc('cookieyes_consent_update', { accepted: ['necessary'] });
   assert.equal(page.bpCalls.filter((c) => c[1] === 'revokeConsent').length, 1);
   assert.equal(page.bpCalls.filter((c) => c[1] === 'rejectConsent').length, 2);
 }
 
-// 3. Static schema assertions against bp.js allow-list regressions in PHP
+// 3. Thank-you purchase: never burned if bp.js missing or consent rejected; fires once when allowed; deduped on reload
+{
+  const sharedLocalStorage = {};
+  const thankYouJson = JSON.stringify({
+    eventId: 'purchase-9001-4',
+    event: 'purchase',
+    persistDedup: true,
+    emailHash: 'a94a8fe5ccb19ba61c4c0873d391e987982fbbd3',
+    payload: {
+      contents: [{ id: 'SKU-9', contentType: 'Product', name: 'Table', unit: 'db', unitPrice: 99000, totalItemPrice: 99000, currency: 'HUF', quantity: 1 }],
+      currency: 'HUF',
+      revenue: 99000,
+      orderNumber: '9001',
+      contentType: 'Product',
+      step: 4,
+    },
+  });
+
+  // Load 1: bp.js unavailable (blocked) -> must NOT mark purchase as dispatched
+  simulatePageLoad({
+    sessionStore: {},
+    localStore: sharedLocalStorage,
+    cookie: 'cookieyes-consent=action:yes,advertisement:yes',
+    thankYouJson,
+    hasBp: false,
+  });
+  assert.equal(Object.keys(sharedLocalStorage).length, 0, 'Must not mark purchase dispatched when window.bp is absent');
+
+  // Load 2: consent rejected -> must NOT fire purchase and must NOT burn purchase ID
+  const rejectedLoad = simulatePageLoad({
+    sessionStore: {},
+    localStore: sharedLocalStorage,
+    cookie: 'cookieyes-consent=action:yes,advertisement:no',
+    thankYouJson,
+    hasBp: true,
+  });
+  assert.equal(rejectedLoad.bpCalls.filter((c) => c[1] === 'purchase').length, 0, 'Must not fire purchase when consent rejected');
+  assert.equal(Object.keys(sharedLocalStorage).length, 0, 'Must not burn purchase ID when consent rejected');
+
+  // Load 3: consent granted + bp.js active -> purchase & identity fire once and persist in localStorage
+  const allowedLoad = simulatePageLoad({
+    sessionStore: {},
+    localStore: sharedLocalStorage,
+    cookie: 'cookieyes-consent=action:yes,advertisement:yes',
+    thankYouJson,
+    hasBp: true,
+  });
+  assert.equal(allowedLoad.bpCalls.filter((c) => c[1] === 'purchase').length, 1, 'Expected 1 purchase when consent granted');
+  assert.equal(allowedLoad.bpCalls.filter((c) => c[1] === 'setEncryptedEmail').length, 1, 'Expected 1 setEncryptedEmail on thank-you');
+
+  // Load 4: F5 reload (even in a fresh sessionStorage tab sharing localStorage) -> deduplicated
+  const reloadLoad = simulatePageLoad({
+    sessionStore: {},
+    localStore: sharedLocalStorage,
+    cookie: 'cookieyes-consent=action:yes,advertisement:yes',
+    thankYouJson,
+    hasBp: true,
+  });
+  assert.equal(reloadLoad.bpCalls.filter((c) => c[1] === 'purchase').length, 0, 'Expected 0 duplicate purchase events on reload');
+}
+
+// 4. Static PHP security, status & bp.js schema assertions
 {
   assert.match(phpSrc, /if\s*\(\s*'content_view'\s*!==\s*\$context\s*\)\s*\{\s*\$item\['totalItemPrice'\]/, 'totalItemPrice must be excluded for content_view context');
   assert.match(phpSrc, /if\s*\(\s*'cart_action'\s*!==\s*\$context\s*\)\s*\{[\s\S]*?\$item\['imageUrl'\]/, 'imageUrl must be excluded for cart_action context');
   assert.match(phpSrc, /JSON_HEX_TAG\s*\|\s*JSON_HEX_AMP\s*\|\s*JSON_HEX_APOS\s*\|\s*JSON_HEX_QUOT/, 'JSON_HEX_* flags must be used for inline script JSON');
-  assert.match(phpSrc, /\$order->save_meta_data\(\);/, 'Thank-you dedup must use save_meta_data() instead of full order save()');
+  assert.match(phpSrc, /add_action\(\s*'woocommerce_thankyou'/, 'Thank-you data must render strictly inside woocommerce_thankyou after WC access checks');
+  assert.doesNotMatch(phpSrc, /\$_GET\['key'\]/, 'Must not bypass WooCommerce thank-you login/email checks with manual $_GET[key] reads');
+  assert.doesNotMatch(phpSrc, /update_meta_data\(/, 'Must not burn server-side purchase meta before browser pixel execution');
+  assert.match(phpSrc, /'barion'\s*===\s*\$order->get_payment_method\(\)/, 'Barion orders must require is_paid() before emitting successful purchase');
   assert.doesNotMatch(phpSrc, /\$_COOKIE\['woocommerce_items_in_cart'\]/, 'Must not drain session queue on cacheable pages based on woocommerce_items_in_cart cookie');
 }
 
-console.log('PASS: Fragment dedup, GDPR consent gate, and bp.js schema assertions all passed.');
+console.log('PASS: Fragment dedup, GDPR consent gate, thank-you gating/dedup, and bp.js schema assertions all passed.');

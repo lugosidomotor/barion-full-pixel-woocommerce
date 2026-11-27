@@ -32,8 +32,8 @@ Most stores either pay recurring annual subscription fees for bloated tracking p
 - **Builds on your existing Base Pixel** — never double-loads `bp.js` or touches your Barion checkout gateway.
 - **Zero external dependencies** — 1 PHP file + 1 vanilla JS file (~28 KB total, no Composer packages, no external crypto libs).
 - **Strict GDPR opt-in gate** — integrates natively with **CookieYes** (Web App JS API + cookie fallback) and the **WP Consent API**; emits zero marketing events or identity hashes until marketing consent is granted.
-- **Zero custom attack surface** — no custom SQL queries, no admin forms, no file uploads, and no custom unauthenticated AJAX/REST endpoints.
-- **Cache & HPOS safe** — works seamlessly with WP Rocket and WooCommerce High-Performance Order Storage (HPOS), with order-key verification and server-side purchase deduplication.
+- **Zero custom attack surface** — no custom SQL queries, zero database writes, no admin forms, no file uploads, and no custom unauthenticated AJAX/REST endpoints.
+- **Cache & HPOS safe** — works seamlessly with WP Rocket and WooCommerce High-Performance Order Storage (HPOS), rendering thank-you data strictly inside `woocommerce_thankyou` (after WooCommerce's own login / guest email verification checks).
 
 ---
 
@@ -111,7 +111,7 @@ Every event payload is built directly from WooCommerce objects and verified agai
 | **`initiateCheckout`** ★ | `bp('track', ...)` | Checkout page load | `contents[]`, `step: 1`, `revenue`, `currency`, `contentType: 'Product'` |
 | **`addPaymentInfo`** | `bp('track', ...)` | Default & changed payment method on checkout | `contents[]`, `step: 2`, `paymentMethod`, `revenue`, `currency` |
 | **`initiatePurchase`** | `bp('track', ...)` | Checkout `checkout_place_order` submission | `contents[]`, `step: 3`, `revenue`, `currency` |
-| **`purchase`** ★ | `bp('track', ...)` | Thank-you page (`order-received`) | `contents[]`, `step: 4` (or `-1` if failed/cancelled), `revenue`, `currency`, `orderNumber` — HPOS meta deduplicated |
+| **`purchase`** ★ | `bp('track', ...)` | Thank-you page (`woocommerce_thankyou` hook) | `contents[]`, `currency`, `step: 4` (paid/confirmed) or `-1` (failed/cancelled; unpaid `pending` skipped), `revenue`, `orderNumber` — client-side `localStorage` dedup after `bp()` executes |
 
 *★ = Core mandatory events required for Barion Full Pixel audit approval.*
 
@@ -121,10 +121,10 @@ Every event payload is built directly from WooCommerce objects and verified agai
 
 Designed to be a "set and forget" internal-grade plugin that does not require constant security patching:
 
-- **No custom SQL queries** — uses WooCommerce CRUD APIs exclusively.
+- **No custom SQL queries & zero database writes** — reads WooCommerce CRUD objects only and leaves nothing behind if deactivated.
 - **No unauthenticated custom endpoints** — zero `wp_ajax_nopriv_*` or custom REST routes.
-- **Order-key verification** — thank-you page data is only emitted when `$_GET['key']` matches `$order->get_order_key()` via timing-safe `hash_equals()`.
-- **Strict escaping** — all PHP-to-JS data passes through `wp_json_encode()` and `wp_strip_all_tags()`.
+- **WooCommerce-enforced order access** — thank-you order data is emitted exclusively inside `woocommerce_thankyou`, after WooCommerce verifies order key, customer login, and guest email verification.
+- **Strict escaping** — all PHP-to-JS data passes through `wp_json_encode()` with `JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT` and `wp_strip_all_tags()`.
 - **Privacy-first identity hashing** — customer emails are normalized (`trim` + `lowercase`) and hashed with **SHA-1** before leaving the page (`php sha1()` on server, built-in zero-dependency UTF-8 `sha1()` in JS).
 
 ---
@@ -165,6 +165,9 @@ add_filter( 'bfpw_unit_label', fn() => 'pcs' );
 
 // Force-enable if your Base Barion Pixel is injected via GTM instead of the Barion gateway plugin
 add_filter( 'bfpw_is_enabled', '__return_true' );
+
+// Adjust maximum order age (in seconds) eligible for thank-you `purchase` tracking (default: 86400 / 24h)
+add_filter( 'bfpw_purchase_max_age', fn() => 2 * DAY_IN_SECONDS );
 ```
 
 ---

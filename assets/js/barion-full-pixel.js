@@ -10,55 +10,83 @@
   var lastPaymentMethodSent = '';
   var initiatePurchaseSent = false;
   var DISPATCHED_STORAGE_KEY = 'bfpw_dispatched_event_ids';
+  var DISPATCHED_PERSIST_KEY = 'bfpw_dispatched_purchase_ids';
   var MAX_STORED_EVENT_IDS = 100;
   var dispatchedIdsMemory = [];
+  var dispatchedPersistMemory = [];
 
-  function loadDispatchedEventIds() {
+  function readStorageList(storage, key, fallback) {
     try {
-      if (window.sessionStorage) {
-        var raw = window.sessionStorage.getItem(DISPATCHED_STORAGE_KEY);
+      if (storage) {
+        var raw = storage.getItem(key);
         if (raw) {
           var parsed = JSON.parse(raw);
           if (Array.isArray(parsed)) {
-            dispatchedIdsMemory = parsed;
             return parsed;
           }
         }
       }
     } catch (e) {
-      // Fall back to in-memory list when sessionStorage is blocked.
+      // Ignore storage access errors in restricted privacy modes.
     }
-    return dispatchedIdsMemory;
+    return fallback;
   }
 
-  function hasDispatchedEventId(eventId) {
+  function writeStorageList(storage, key, list) {
+    try {
+      if (storage) {
+        storage.setItem(key, JSON.stringify(list));
+      }
+    } catch (e) {
+      // Ignore storage quota / privacy mode errors.
+    }
+  }
+
+  function hasDispatchedEventId(eventId, persistent) {
     if (!eventId) {
       return false;
     }
-    var list = loadDispatchedEventIds();
-    return list.indexOf(String(eventId)) !== -1;
+    var id = String(eventId);
+    var sessionList = readStorageList(window.sessionStorage, DISPATCHED_STORAGE_KEY, dispatchedIdsMemory);
+    dispatchedIdsMemory = sessionList;
+    if (sessionList.indexOf(id) !== -1) {
+      return true;
+    }
+    if (persistent) {
+      var persistList = readStorageList(window.localStorage, DISPATCHED_PERSIST_KEY, dispatchedPersistMemory);
+      dispatchedPersistMemory = persistList;
+      if (persistList.indexOf(id) !== -1) {
+        return true;
+      }
+    }
+    return false;
   }
 
-  function markDispatchedEventId(eventId) {
+  function markDispatchedEventId(eventId, persistent) {
     if (!eventId) {
       return;
     }
     var id = String(eventId);
-    var list = loadDispatchedEventIds();
-    if (list.indexOf(id) !== -1) {
-      return;
-    }
-    list.push(id);
-    if (list.length > MAX_STORED_EVENT_IDS) {
-      list = list.slice(list.length - MAX_STORED_EVENT_IDS);
-    }
-    dispatchedIdsMemory = list;
-    try {
-      if (window.sessionStorage) {
-        window.sessionStorage.setItem(DISPATCHED_STORAGE_KEY, JSON.stringify(list));
+    var sessionList = readStorageList(window.sessionStorage, DISPATCHED_STORAGE_KEY, dispatchedIdsMemory);
+    if (sessionList.indexOf(id) === -1) {
+      sessionList.push(id);
+      if (sessionList.length > MAX_STORED_EVENT_IDS) {
+        sessionList = sessionList.slice(sessionList.length - MAX_STORED_EVENT_IDS);
       }
-    } catch (e) {
-      // Ignore storage quota / privacy mode errors.
+      dispatchedIdsMemory = sessionList;
+      writeStorageList(window.sessionStorage, DISPATCHED_STORAGE_KEY, sessionList);
+    }
+
+    if (persistent) {
+      var persistList = readStorageList(window.localStorage, DISPATCHED_PERSIST_KEY, dispatchedPersistMemory);
+      if (persistList.indexOf(id) === -1) {
+        persistList.push(id);
+        if (persistList.length > MAX_STORED_EVENT_IDS) {
+          persistList = persistList.slice(persistList.length - MAX_STORED_EVENT_IDS);
+        }
+        dispatchedPersistMemory = persistList;
+        writeStorageList(window.localStorage, DISPATCHED_PERSIST_KEY, persistList);
+      }
     }
   }
 
@@ -72,14 +100,21 @@
 
   /**
    * Safe wrapper around the global Barion Pixel function initialized by Base Pixel.
+   * Returns true only when window.bp was actually invoked without error.
    */
   function callBp() {
     if (typeof window.bp !== 'function') {
       debugLog('Skipped bp() call (Base Pixel not initialized):', arguments);
-      return;
+      return false;
     }
     debugLog('bp()', Array.prototype.slice.call(arguments));
-    window.bp.apply(window, arguments);
+    try {
+      window.bp.apply(window, arguments);
+      return true;
+    } catch (e) {
+      debugLog('bp() threw an error:', e);
+      return false;
+    }
   }
 
   /**
@@ -219,31 +254,58 @@
 
   /**
    * Dispatch a Barion Full Pixel event (strictly gated on marketing consent).
-   * When an eventId is supplied (e.g. cart fragment events), deduplicates via sessionStorage.
+   * When an eventId is supplied, deduplicates via sessionStorage (and localStorage for purchase).
+   * Only marks an event as dispatched after window.bp() actually executes.
    */
-  function trackEvent(eventName, payload, eventId) {
+  function trackEvent(eventName, payload, eventId, persistentDedup) {
     if (!eventName || !payload) {
-      return;
+      return false;
     }
-    if (eventId && hasDispatchedEventId(eventId)) {
+    if (eventId && hasDispatchedEventId(eventId, persistentDedup)) {
       debugLog('Skipping already-dispatched eventId:', eventId, eventName);
-      return;
+      return false;
     }
     if (consentGranted === false) {
-      // Discard events generated while marketing consent is explicitly rejected
-      // so stale cached cart fragments do not fire retroactively later.
-      if (eventId) {
-        markDispatchedEventId(eventId);
+      // Discard non-persistent cart fragment events while marketing consent is rejected
+      // so stale cached fragments do not fire retroactively on later pages.
+      if (eventId && !persistentDedup) {
+        markDispatchedEventId(eventId, false);
       }
-      return;
+      return false;
     }
     if (!consentGranted) {
+      return false;
+    }
+    var sent = callBp('track', eventName, payload);
+    if (sent && eventId) {
+      markDispatchedEventId(eventId, Boolean(persistentDedup));
+    }
+    return sent;
+  }
+
+  /**
+   * Read thank-you purchase payload rendered exclusively inside WooCommerce's `woocommerce_thankyou` hook.
+   */
+  function processThankYouData() {
+    var el = document.getElementById('bfpw-thankyou-data');
+    if (!el) {
       return;
     }
-    if (eventId) {
-      markDispatchedEventId(eventId);
+    var raw = (el.textContent || '').trim();
+    if (!raw) {
+      return;
     }
-    callBp('track', eventName, payload);
+    try {
+      var ty = JSON.parse(raw);
+      if (ty && ty.emailHash) {
+        sendEncryptedEmailHash(ty.emailHash);
+      }
+      if (ty && ty.event && ty.payload) {
+        trackEvent(ty.event, ty.payload, ty.eventId, Boolean(ty.persistDedup));
+      }
+    } catch (e) {
+      // Ignore malformed JSON.
+    }
   }
 
   /**
@@ -263,11 +325,12 @@
       for (var i = 0; i < data.events.length; i++) {
         var ev = data.events[i];
         if (ev && ev.event && ev.payload) {
-          trackEvent(ev.event, ev.payload, ev.eventId);
+          trackEvent(ev.event, ev.payload, ev.eventId, Boolean(ev.persistDedup));
         }
       }
     }
 
+    processThankYouData();
     processCartFragmentEvents();
 
     if (data.isCheckout) {

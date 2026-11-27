@@ -2,6 +2,18 @@
 
 All notable changes to **Barion Full Pixel for WooCommerce** will be documented in this file.
 
+## [1.0.2] - 2026-11-27
+
+### Security
+- **Thank-you order data gated strictly behind WooCommerce access checks:** Moved thank-you `purchase` and order `emailHash` rendering out of `wp_enqueue_scripts` into the `woocommerce_thankyou` hook (inside `checkout/thankyou.php`), which WooCommerce only executes after verifying logged-in customer ownership and guest email verification. No order data is emitted in page HTML when WooCommerce prompts for login or email verification.
+
+### Fixed
+- **Prevented lost `purchase` events when Pixel/consent was not yet active:** Removed premature server-side order meta marking (`_bfpw_barion_purchase_tracked`). Purchase deduplication is now handled client-side (`localStorage` + `sessionStorage` via `purchase-{orderId}-{step}`) and only marked after `window.bp('track', 'purchase', ...)` actually executes with active marketing consent, paired with a server-side 24-hour recency guard (`bfpw_purchase_max_age`). The plugin now performs **zero database writes**.
+- **Prevented false successful `purchase` tracking on unpaid/pending Barion orders:** Unpaid `pending` (and unpaid `barion` `on-hold`) orders are no longer reported as `step: 4`. Barion orders emit `step: 4` only when `$order->is_paid()`, failed/cancelled orders emit `step: -1`, and offline confirmed orders (`bacs`, `cod`, `cheque` in `processing`/`completed`/`on-hold`) continue to emit `step: 4`.
+
+### Changed
+- Expanded `tests/pixel.test.mjs` with thank-you pixel-failure, consent-rejection, reload-dedup, and static security assertions.
+
 ## [1.0.1] - 2026-11-27
 
 ### Fixed

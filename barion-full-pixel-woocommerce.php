@@ -3,7 +3,7 @@
  * Plugin Name: Barion Full Pixel for WooCommerce
  * Plugin URI: https://github.com/lugosidomotor/barion-full-pixel-woocommerce
  * Description: Lightweight, zero-dependency Full Barion Pixel e-commerce event tracking for WooCommerce with strict GDPR consent gating (CookieYes & WP Consent API). Builds on top of the existing Barion Payment Gateway Base Pixel.
- * Version: 1.0.1
+ * Version: 1.0.2
  * Author: Dömötör Lugosi
  * Author URI: https://github.com/lugosidomotor
  * Requires at least: 6.0
@@ -21,12 +21,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 final class BFPW_Full_Barion_Pixel {
 
-	private const VERSION           = '1.0.1';
-	private const PURCHASE_META_KEY = '_bfpw_barion_purchase_tracked';
+	private const VERSION           = '1.0.2';
 	private const SESSION_QUEUE_KEY = 'bfpw_barion_pixel_queue';
 	private const JSON_FLAGS        = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
 
 	private static ?self $instance = null;
+	private bool $thankyou_rendered = false;
 
 	public static function instance(): self {
 		if ( null === self::$instance ) {
@@ -65,6 +65,7 @@ final class BFPW_Full_Barion_Pixel {
 		add_action( 'woocommerce_remove_cart_item', [ $this, 'on_remove_cart_item' ], 20, 2 );
 		add_filter( 'woocommerce_add_to_cart_fragments', [ $this, 'inject_cart_fragments' ], 20 );
 		add_action( 'wp_enqueue_scripts', [ $this, 'enqueue_assets' ], 30 );
+		add_action( 'woocommerce_thankyou', [ $this, 'render_thankyou_data' ], 20, 1 );
 	}
 
 	/**
@@ -399,6 +400,124 @@ final class BFPW_Full_Barion_Pixel {
 	}
 
 	/**
+	 * Output thank-you purchase payload strictly inside `woocommerce_thankyou`.
+	 *
+	 * WooCommerce only executes `woocommerce_thankyou` (inside checkout/thankyou.php)
+	 * AFTER its own order-key, logged-in customer ownership, and guest email verification
+	 * checks have all passed. No order data is exposed when WooCommerce requires login
+	 * or email verification.
+	 *
+	 * @param int $order_id Order ID passed by WooCommerce.
+	 */
+	public function render_thankyou_data( $order_id ): void {
+		if ( $this->thankyou_rendered || ! $this->has_barion_pixel_id() ) {
+			return;
+		}
+
+		$order = absint( $order_id ) ? wc_get_order( absint( $order_id ) ) : false;
+		if ( ! ( $order instanceof WC_Order ) ) {
+			return;
+		}
+
+		$this->thankyou_rendered = true;
+
+		// Skip stale orders revisited long after checkout (default: 24 hours).
+		$max_age = (int) apply_filters( 'bfpw_purchase_max_age', DAY_IN_SECONDS );
+		$created = $order->get_date_created();
+		if ( $max_age > 0 && $created && ( time() - $created->getTimestamp() ) > $max_age ) {
+			return;
+		}
+
+		$step = $this->resolve_purchase_step( $order );
+		if ( null === $step ) {
+			// Unpaid / pending payment (e.g. awaiting Barion payment): do not report as purchase.
+			return;
+		}
+
+		$order_contents = [];
+		foreach ( $order->get_items( 'line_item' ) as $item ) {
+			if ( ! ( $item instanceof WC_Order_Item_Product ) ) {
+				continue;
+			}
+			$qty        = (float) $item->get_quantity();
+			$qty        = $qty > 0 ? $qty : 1.0;
+			$line_gross = (float) $item->get_total() + (float) $item->get_total_tax();
+			$unit_price = round( $line_gross / $qty, 2 );
+			$prod       = $item->get_product();
+
+			if ( $prod instanceof WC_Product ) {
+				$order_contents[] = $this->build_product_item( $prod, $qty, $unit_price, 'contents_item' );
+			} else {
+				$order_contents[] = [
+					'id'             => (string) $item->get_product_id(),
+					'contentType'    => 'Product',
+					'name'           => wp_strip_all_tags( $item->get_name() ),
+					'unit'           => $this->get_unit_label(),
+					'unitPrice'      => $unit_price,
+					'totalItemPrice' => round( $line_gross, 2 ),
+					'currency'       => $order->get_currency(),
+					'quantity'       => $qty,
+				];
+			}
+		}
+
+		if ( empty( $order_contents ) ) {
+			return;
+		}
+
+		$email_hash    = '';
+		$billing_email = strtolower( trim( (string) $order->get_billing_email() ) );
+		if ( '' !== $billing_email && is_email( $billing_email ) ) {
+			$email_hash = sha1( $billing_email );
+		}
+
+		$thankyou_payload = [
+			'eventId'      => 'purchase-' . $order->get_id() . '-' . $step,
+			'event'        => 'purchase',
+			'persistDedup' => true,
+			'emailHash'    => $email_hash,
+			'payload'      => [
+				'contents'    => $order_contents,
+				'currency'    => $order->get_currency(),
+				'revenue'     => round( (float) $order->get_total(), 2 ),
+				'orderNumber' => (string) $order->get_order_number(),
+				'contentType' => 'Product',
+				'step'        => $step,
+			],
+		];
+
+		echo '<script id="bfpw-thankyou-data" type="application/json">' . $this->encode_json_for_script( $thankyou_payload ) . '</script>' . "\n";
+	}
+
+	/**
+	 * Resolve the Barion Pixel `purchase` step for an order, or null if it should not fire yet.
+	 *
+	 * - Failed / cancelled -> -1 (per Barion Pixel FAQ for unsuccessful payments)
+	 * - Pending / draft / trash -> null (not completed/paid)
+	 * - Barion gateway orders -> 4 only when `$order->is_paid()`, null while still unpaid
+	 * - Offline/other confirmed orders (`processing`, `completed`, `on-hold`) -> 4
+	 */
+	private function resolve_purchase_step( WC_Order $order ): ?int {
+		if ( $order->has_status( [ 'failed', 'cancelled' ] ) ) {
+			return -1;
+		}
+
+		if ( $order->has_status( [ 'pending', 'checkout-draft', 'auto-draft', 'trash' ] ) ) {
+			return null;
+		}
+
+		if ( 'barion' === $order->get_payment_method() ) {
+			return $order->is_paid() ? 4 : null;
+		}
+
+		if ( $order->is_paid() || $order->has_status( [ 'processing', 'completed', 'on-hold' ] ) ) {
+			return 4;
+		}
+
+		return null;
+	}
+
+	/**
 	 * Assemble structured Barion Full Pixel events and page context.
 	 *
 	 * @return array<string, mixed>
@@ -518,70 +637,11 @@ final class BFPW_Full_Barion_Pixel {
 			}
 		}
 
-		// 6. Thank-you page -> purchase (HPOS-compatible, order-key verified, deduplicated).
+		// 6. Logged-in user hashed email (only on non-cached logged-in requests).
+		// Thank-you order data is intentionally NOT emitted here; it is rendered exclusively
+		// inside `woocommerce_thankyou` after WooCommerce verifies login / guest email access.
 		$email_hash = '';
-		if ( is_wc_endpoint_url( 'order-received' ) ) {
-			$order_id     = absint( get_query_var( 'order-received' ) );
-			$order        = $order_id ? wc_get_order( $order_id ) : false;
-			$provided_key = isset( $_GET['key'] ) ? sanitize_text_field( wp_unslash( $_GET['key'] ) ) : '';
-
-			if ( $order instanceof WC_Order && '' !== $provided_key && hash_equals( $order->get_order_key(), $provided_key ) ) {
-				$billing_email = strtolower( trim( (string) $order->get_billing_email() ) );
-				if ( '' !== $billing_email && is_email( $billing_email ) ) {
-					$email_hash = sha1( $billing_email );
-				}
-
-				if ( ! $order->get_meta( self::PURCHASE_META_KEY ) ) {
-					$order_contents = [];
-					foreach ( $order->get_items( 'line_item' ) as $item ) {
-						if ( ! ( $item instanceof WC_Order_Item_Product ) ) {
-							continue;
-						}
-						$qty        = (float) $item->get_quantity();
-						$qty        = $qty > 0 ? $qty : 1.0;
-						$line_gross = (float) $item->get_total() + (float) $item->get_total_tax();
-						$unit_price = round( $line_gross / $qty, 2 );
-						$prod       = $item->get_product();
-
-						if ( $prod instanceof WC_Product ) {
-							$order_contents[] = $this->build_product_item( $prod, $qty, $unit_price );
-						} else {
-							$order_contents[] = [
-								'id'             => (string) $item->get_product_id(),
-								'contentType'    => 'Product',
-								'name'           => wp_strip_all_tags( $item->get_name() ),
-								'unit'           => $this->get_unit_label(),
-								'unitPrice'      => $unit_price,
-								'totalItemPrice' => round( $line_gross, 2 ),
-								'currency'       => $order->get_currency(),
-								'quantity'       => $qty,
-							];
-						}
-					}
-
-					if ( ! empty( $order_contents ) ) {
-						$is_failed = $order->has_status( [ 'failed', 'cancelled' ] );
-						$events[]  = [
-							'event'   => 'purchase',
-							'payload' => [
-								'contents'    => $order_contents,
-								'currency'    => $order->get_currency(),
-								'revenue'     => round( (float) $order->get_total(), 2 ),
-								'orderNumber' => (string) $order->get_order_number(),
-								'contentType' => 'Product',
-								'step'        => $is_failed ? -1 : 4,
-							],
-						];
-
-						$order->update_meta_data( self::PURCHASE_META_KEY, '1' );
-						$order->save_meta_data();
-					}
-				}
-			}
-		}
-
-		// 7. Logged-in user hashed email (only on non-cached logged-in requests).
-		if ( '' === $email_hash && is_user_logged_in() ) {
+		if ( is_user_logged_in() ) {
 			$user = wp_get_current_user();
 			if ( $user && ! empty( $user->user_email ) && is_email( $user->user_email ) ) {
 				$email_hash = sha1( strtolower( trim( $user->user_email ) ) );

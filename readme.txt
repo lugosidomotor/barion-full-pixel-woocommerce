@@ -4,7 +4,7 @@ Tags: barion, barion pixel, woocommerce, gdpr, cookieyes, analytics
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 8.0
-Stable tag: 1.0.1
+Stable tag: 1.0.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -29,6 +29,11 @@ Features:
 4. Purge your page cache (e.g., WP Rocket).
 
 == Changelog ==
+
+= 1.0.2 =
+* Security: moved thank-you order data emission strictly into `woocommerce_thankyou` so no order data is ever rendered when WooCommerce requires login or guest email verification.
+* Fixed lost `purchase` events by moving deduplication client-side (`localStorage` + `sessionStorage`) only after `window.bp()` actually executes (with 24h order recency guard and zero DB writes).
+* Fixed false `step: 4` `purchase` tracking on unpaid/pending Barion orders (`barion` orders now require `$order->is_paid()`; `pending` orders are skipped; `failed`/`cancelled` emit `step: -1`).
 
 = 1.0.1 =
 * Fixed duplicate `addToCart` / `removeFromCart` replays from WooCommerce cached `sessionStorage` cart fragments via `eventId` deduplication.
