@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 360" width="1160" height="360" role="img" aria-label="GDPR Consent State Machine Diagram">
+  <defs>
+    <linearGradient id="cgBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#091322"/>
+      <stop offset="100%" stop-color="#0E1E31"/>
+    </linearGradient>
+    <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#10B981"/>
+    </marker>
+    <marker id="arrR" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#F43F5E"/>
+    </marker>
+    <marker id="arrA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#F59E0B"/>
+    </marker>
+    <marker id="arrB" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38BDF8"/>
+    </marker>
+  </defs>
+
+  <rect width="1160" height="360" rx="16" fill="url(#cgBg)" stroke="#1E3A5F" stroke-width="1.5"/>
+
+  <text x="36" y="42" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#F8FAFC">GDPR Consent Gate — CookieYes &amp; WP Consent API Lifecycle</text>
+  <text x="36" y="64" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" fill="#94A3B8">Strict opt-in by default: zero marketing events or email hashes leave the browser before explicit user consent</text>
+
+  <!-- Node 1: Visitor lands -->
+  <g transform="translate(36, 146)">
+    <rect width="210" height="96" rx="10" fill="#10243C" stroke="#38BDF8" stroke-width="1.5"/>
+    <text x="16" y="28" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#F8FAFC">Visitor Opens Page</text>
+    <text x="16" y="50" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#7DD3FC">Base Pixel active</text>
+    <text x="16" y="70" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#94A3B8">Full Pixel state: PENDING</text>
+    <text x="16" y="86" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#64748B">(0 marketing events sent)</text>
+  </g>
+
+  <!-- Node 2: CMP Check -->
+  <g transform="translate(306, 146)">
+    <rect width="234" height="96" rx="10" fill="#132945" stroke="#60A5FA" stroke-width="1.5"/>
+    <text x="16" y="28" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#F8FAFC">CMP Consent Check</text>
+    <text x="16" y="50" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#93C5FD">cookieyes_banner_load</text>
+    <text x="16" y="67" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#93C5FD">cookieyes_consent_update</text>
+    <text x="16" y="85" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#94A3B8">Checks: advertisement category</text>
+  </g>
+
+  <!-- Node 3A: Accepted -->
+  <g transform="translate(628, 92)">
+    <rect width="246" height="104" rx="10" fill="#0B2A23" stroke="#10B981" stroke-width="1.5"/>
+    <text x="16" y="26" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#ECFDF5">Marketing Accepted</text>
+    <text x="16" y="48" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#34D399">bp('consent', 'grantConsent')</text>
+    <text x="16" y="68" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#A7F3D0">Unlocks page &amp; cart events</text>
+    <text x="16" y="86" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#A7F3D0">+ SHA-1 setEncryptedEmail</text>
+  </g>
+
+  <!-- Node 3B: Rejected -->
+  <g transform="translate(628, 224)">
+    <rect width="246" height="104" rx="10" fill="#2A121C" stroke="#F43F5E" stroke-width="1.5"/>
+    <text x="16" y="26" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#FFF1F2">Marketing Rejected</text>
+    <text x="16" y="48" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#FDA4AF">bp('consent', 'rejectConsent')</text>
+    <text x="16" y="68" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#FECDD3">All Full Pixel tracking blocked</text>
+    <text x="16" y="86" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#FDA4AF">Fraud Base Pixel stays active</text>
+  </g>
+
+  <!-- Node 4: Revoked -->
+  <g transform="translate(928, 154)">
+    <rect width="196" height="106" rx="10" fill="#281E0E" stroke="#F59E0B" stroke-width="1.5"/>
+    <text x="14" y="26" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#FEF3C7">Later Revoked</text>
+    <text x="14" y="48" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#FCD34D">bp('consent',</text>
+    <text x="22" y="62" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#FCD34D">'revokeConsent')</text>
+    <text x="14" y="80" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#FBBF24">+ 'rejectConsent'</text>
+    <text x="14" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#FDE68A">Immediate stop</text>
+  </g>
+
+  <!-- Arrows -->
+  <line x1="246" y1="194" x2="302" y2="194" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrB)"/>
+
+  <!-- CMP -> Accepted -->
+  <path d="M 540 174 L 580 174 L 580 144 L 624 144" fill="none" stroke="#10B981" stroke-width="2" marker-end="url(#arrG)"/>
+  <text x="556" y="136" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#34D399">YES</text>
+
+  <!-- CMP -> Rejected -->
+  <path d="M 540 214 L 580 214 L 580 276 L 624 276" fill="none" stroke="#F43F5E" stroke-width="2" marker-end="url(#arrR)"/>
+  <text x="559" y="294" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#FB7185">NO</text>
+
+  <!-- Accepted -> Revoked -->
+  <path d="M 874 144 L 902 144 L 902 188 L 924 188" fill="none" stroke="#F59E0B" stroke-width="2" marker-end="url(#arrA)"/>
+
+  <!-- Revoked -> Rejected -->
+  <path d="M 928 228 L 902 228 L 902 276 L 878 276" fill="none" stroke="#F43F5E" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrR)"/>
+</svg>

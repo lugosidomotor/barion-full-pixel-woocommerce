@@ -1,0 +1,577 @@
+<?php
+/**
+ * Plugin Name: Barion Full Pixel for WooCommerce
+ * Plugin URI: https://github.com/lugosidomotor/barion-full-pixel-woocommerce
+ * Description: Lightweight, zero-dependency Full Barion Pixel e-commerce event tracking for WooCommerce with strict GDPR consent gating (CookieYes & WP Consent API). Builds on top of the existing Barion Payment Gateway Base Pixel.
+ * Version: 1.0.0
+ * Author: Dömötör Lugosi
+ * Author URI: https://github.com/lugosidomotor
+ * Requires at least: 6.0
+ * Requires PHP: 8.0
+ * WC requires at least: 7.0
+ * WC tested up to: 10.2
+ * License: GPL-2.0-or-later
+ * License URI: https://www.gnu.org/licenses/gpl-2.0.html
+ * Text Domain: barion-full-pixel-woocommerce
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+final class BFPW_Full_Barion_Pixel {
+
+	private const VERSION           = '1.0.0';
+	private const PURCHASE_META_KEY = '_bfpw_barion_purchase_tracked';
+	private const SESSION_QUEUE_KEY = 'bfpw_barion_pixel_queue';
+
+	private static ?self $instance = null;
+
+	public static function instance(): self {
+		if ( null === self::$instance ) {
+			self::$instance = new self();
+		}
+		return self::$instance;
+	}
+
+	private function __construct() {
+		add_action( 'before_woocommerce_init', [ $this, 'declare_hpos_compatibility' ] );
+		add_action( 'plugins_loaded', [ $this, 'init' ], 20 );
+	}
+
+	/**
+	 * Declare compatibility with WooCommerce High-Performance Order Storage (HPOS).
+	 */
+	public function declare_hpos_compatibility(): void {
+		if ( class_exists( '\Automattic\WooCommerce\Utilities\FeaturesUtil' ) ) {
+			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', __FILE__, true );
+		}
+	}
+
+	/**
+	 * Bootstrap hooks on the storefront and WooCommerce AJAX cart fragment requests.
+	 */
+	public function init(): void {
+		if ( ! class_exists( 'WooCommerce' ) ) {
+			return;
+		}
+
+		if ( is_admin() && ! wp_doing_ajax() ) {
+			return;
+		}
+
+		add_action( 'woocommerce_add_to_cart', [ $this, 'on_add_to_cart' ], 20, 6 );
+		add_action( 'woocommerce_remove_cart_item', [ $this, 'on_remove_cart_item' ], 20, 2 );
+		add_filter( 'woocommerce_add_to_cart_fragments', [ $this, 'inject_cart_fragments' ], 20 );
+		add_action( 'wp_enqueue_scripts', [ $this, 'enqueue_assets' ], 30 );
+	}
+
+	/**
+	 * Check whether a Barion Pixel ID is configured in the Barion Payment Gateway plugin.
+	 */
+	private function has_barion_pixel_id(): bool {
+		$settings = get_option( 'woocommerce_barion_settings', [] );
+		$has_id   = is_array( $settings ) && ! empty( $settings['barion_pixel_id'] );
+
+		/**
+		 * Filter whether Full Barion Pixel tracking should be enabled.
+		 * Useful if your Base Barion Pixel is injected outside the standard Barion gateway plugin.
+		 *
+		 * @param bool $has_id Whether a Barion Pixel ID was detected in WooCommerce Barion settings.
+		 */
+		return (bool) apply_filters( 'bfpw_is_enabled', $has_id );
+	}
+
+	/**
+	 * Return the localized unit label for Barion content items.
+	 */
+	private function get_unit_label(): string {
+		$default = str_starts_with( (string) get_locale(), 'hu' ) ? 'db' : 'pcs';
+
+		/**
+		 * Filter the default unit label sent in Barion content objects.
+		 *
+		 * @param string $default Default unit label ('db' for Hungarian locales, 'pcs' otherwise).
+		 */
+		$unit = (string) apply_filters( 'bfpw_unit_label', $default );
+		return '' !== trim( $unit ) ? trim( $unit ) : 'pcs';
+	}
+
+	/**
+	 * Queue an event in the WooCommerce visitor session.
+	 *
+	 * @param string               $event   Barion event name.
+	 * @param array<string, mixed> $payload Validated event properties.
+	 */
+	private function queue_session_event( string $event, array $payload ): void {
+		if ( ! function_exists( 'WC' ) || ! WC()->session ) {
+			return;
+		}
+
+		$queue = WC()->session->get( self::SESSION_QUEUE_KEY, [] );
+		if ( ! is_array( $queue ) ) {
+			$queue = [];
+		}
+
+		$queue[] = [
+			'event'   => $event,
+			'payload' => $payload,
+		];
+
+		if ( count( $queue ) > 20 ) {
+			$queue = array_slice( $queue, -20 );
+		}
+
+		WC()->session->set( self::SESSION_QUEUE_KEY, $queue );
+	}
+
+	/**
+	 * Drain queued events from the WooCommerce visitor session.
+	 *
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function drain_session_events(): array {
+		if ( ! function_exists( 'WC' ) || ! WC()->session ) {
+			return [];
+		}
+
+		$queue = WC()->session->get( self::SESSION_QUEUE_KEY, [] );
+		if ( ! is_array( $queue ) || empty( $queue ) ) {
+			return [];
+		}
+
+		WC()->session->set( self::SESSION_QUEUE_KEY, [] );
+		return $queue;
+	}
+
+	/**
+	 * Build a Barion bp.js-compliant content item object from a WC_Product.
+	 *
+	 * Mandatory keys validated by bp.js to_contents():
+	 * id, contentType, name, unit, unitPrice, totalItemPrice, currency, quantity
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function build_product_item( WC_Product $product, float $quantity = 1.0, ?float $override_unit_price = null ): array {
+		$quantity = $quantity > 0 ? $quantity : 1.0;
+
+		if ( null !== $override_unit_price ) {
+			$unit_price = round( $override_unit_price, 2 );
+		} else {
+			$raw_price  = wc_get_price_including_tax( $product );
+			$unit_price = is_numeric( $raw_price ) ? round( (float) $raw_price, 2 ) : 0.0;
+		}
+
+		$sku = trim( (string) $product->get_sku() );
+		$id  = '' !== $sku ? $sku : (string) $product->get_id();
+
+		$item = [
+			'id'             => $id,
+			'contentType'    => 'Product',
+			'name'           => wp_strip_all_tags( $product->get_name() ),
+			'unit'           => $this->get_unit_label(),
+			'unitPrice'      => $unit_price,
+			'totalItemPrice' => round( $unit_price * $quantity, 2 ),
+			'currency'       => get_woocommerce_currency(),
+			'quantity'       => $quantity,
+		];
+
+		$category = $this->get_product_category_path( $product );
+		if ( '' !== $category ) {
+			$item['category'] = $category;
+		}
+
+		if ( $product->is_type( 'variation' ) ) {
+			$variant_text = wc_get_formatted_variation( $product, true, false, false );
+			$variant_text = trim( wp_strip_all_tags( (string) $variant_text ) );
+			if ( '' !== $variant_text ) {
+				$item['variant'] = $variant_text;
+			}
+		}
+
+		$image_id = $product->get_image_id();
+		if ( ! $image_id && $product->get_parent_id() ) {
+			$parent = wc_get_product( $product->get_parent_id() );
+			if ( $parent ) {
+				$image_id = $parent->get_image_id();
+			}
+		}
+		if ( $image_id ) {
+			$image_url = wp_get_attachment_image_url( (int) $image_id, 'woocommerce_single' );
+			if ( $image_url ) {
+				$item['imageUrl'] = esc_url_raw( $image_url );
+			}
+		}
+
+		return $item;
+	}
+
+	/**
+	 * Build a pipe-delimited category hierarchy (e.g. "Furniture|Sofas") per Barion docs.
+	 */
+	private function get_product_category_path( WC_Product $product ): string {
+		$product_id = $product->get_parent_id() ? $product->get_parent_id() : $product->get_id();
+		$terms      = get_the_terms( $product_id, 'product_cat' );
+
+		if ( empty( $terms ) || is_wp_error( $terms ) ) {
+			return '';
+		}
+
+		$best_chain = [];
+		foreach ( $terms as $term ) {
+			$ancestors = array_reverse( get_ancestors( $term->term_id, 'product_cat', 'taxonomy' ) );
+			$chain     = [];
+			foreach ( $ancestors as $ancestor_id ) {
+				$ancestor = get_term( $ancestor_id, 'product_cat' );
+				if ( $ancestor && ! is_wp_error( $ancestor ) ) {
+					$chain[] = wp_strip_all_tags( $ancestor->name );
+				}
+			}
+			$chain[] = wp_strip_all_tags( $term->name );
+
+			if ( count( $chain ) > count( $best_chain ) ) {
+				$best_chain = $chain;
+			}
+		}
+
+		return implode( '|', $best_chain );
+	}
+
+	/**
+	 * Build contents array and gross revenue from the current WooCommerce cart.
+	 *
+	 * @return array{contents: array<int, array<string, mixed>>, revenue: float}
+	 */
+	private function get_cart_payload_data(): array {
+		$contents = [];
+
+		if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
+			return [
+				'contents' => [],
+				'revenue'  => 0.0,
+			];
+		}
+
+		foreach ( WC()->cart->get_cart() as $cart_item ) {
+			if ( empty( $cart_item['data'] ) || ! ( $cart_item['data'] instanceof WC_Product ) ) {
+				continue;
+			}
+
+			$product    = $cart_item['data'];
+			$quantity   = isset( $cart_item['quantity'] ) ? (float) $cart_item['quantity'] : 1.0;
+			$line_tot   = isset( $cart_item['line_total'] ) ? (float) $cart_item['line_total'] : 0.0;
+			$line_tax   = isset( $cart_item['line_tax'] ) ? (float) $cart_item['line_tax'] : 0.0;
+			$unit_price = $quantity > 0 ? ( ( $line_tot + $line_tax ) / $quantity ) : null;
+
+			$contents[] = $this->build_product_item( $product, $quantity, $unit_price );
+		}
+
+		$revenue = (float) WC()->cart->get_total( 'edit' );
+		if ( $revenue <= 0 && ! empty( $contents ) ) {
+			foreach ( $contents as $c ) {
+				$revenue += (float) $c['totalItemPrice'];
+			}
+		}
+
+		return [
+			'contents' => $contents,
+			'revenue'  => round( $revenue, 2 ),
+		];
+	}
+
+	/**
+	 * Hook: WooCommerce add-to-cart mutation.
+	 */
+	public function on_add_to_cart( $cart_item_key, $product_id, $quantity, $variation_id, $variation, $cart_item_data ): void {
+		if ( ! $this->has_barion_pixel_id() ) {
+			return;
+		}
+
+		$target_id = ! empty( $variation_id ) ? (int) $variation_id : (int) $product_id;
+		$product   = wc_get_product( $target_id );
+		if ( ! $product ) {
+			return;
+		}
+
+		$this->queue_session_event( 'addToCart', $this->build_product_item( $product, (float) $quantity ) );
+	}
+
+	/**
+	 * Hook: WooCommerce cart item removal.
+	 */
+	public function on_remove_cart_item( $cart_item_key, $cart ): void {
+		if ( ! $this->has_barion_pixel_id() || ! ( $cart instanceof WC_Cart ) ) {
+			return;
+		}
+
+		$cart_item = $cart->get_cart_item( $cart_item_key );
+		if ( empty( $cart_item ) || empty( $cart_item['data'] ) || ! ( $cart_item['data'] instanceof WC_Product ) ) {
+			return;
+		}
+
+		$product  = $cart_item['data'];
+		$quantity = isset( $cart_item['quantity'] ) ? (float) $cart_item['quantity'] : 1.0;
+
+		$this->queue_session_event( 'removeFromCart', $this->build_product_item( $product, $quantity ) );
+	}
+
+	/**
+	 * Deliver queued cart events through WooCommerce's native AJAX cart fragments.
+	 * Avoids exposing any custom unauthenticated AJAX or REST endpoints.
+	 *
+	 * @param array<string, string> $fragments Existing cart fragments.
+	 * @return array<string, string>
+	 */
+	public function inject_cart_fragments( array $fragments ): array {
+		if ( ! $this->has_barion_pixel_id() ) {
+			return $fragments;
+		}
+
+		$events = $this->drain_session_events();
+		$json   = wp_json_encode( $events );
+
+		$fragments['#bfpw-cart-events'] = '<script id="bfpw-cart-events" type="application/json">' . ( is_string( $json ) ? $json : '[]' ) . '</script>';
+		return $fragments;
+	}
+
+	/**
+	 * Enqueue the frontend bridge script and pass page-scoped structured data.
+	 */
+	public function enqueue_assets(): void {
+		if ( ! $this->has_barion_pixel_id() ) {
+			return;
+		}
+
+		wp_enqueue_script(
+			'bfpw-barion-full-pixel',
+			plugin_dir_url( __FILE__ ) . 'assets/js/barion-full-pixel.js',
+			[ 'jquery' ],
+			self::VERSION,
+			true
+		);
+
+		$data = $this->build_page_data();
+		wp_add_inline_script(
+			'bfpw-barion-full-pixel',
+			'window.bfpwPixelData = ' . wp_json_encode( $data ) . ';',
+			'before'
+		);
+
+		add_action( 'wp_footer', [ $this, 'render_fragment_placeholder' ], 5 );
+	}
+
+	public function render_fragment_placeholder(): void {
+		echo '<script id="bfpw-cart-events" type="application/json">[]</script>' . "\n";
+	}
+
+	/**
+	 * Assemble structured Barion Full Pixel events and page context.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function build_page_data(): array {
+		$currency = get_woocommerce_currency();
+		$events   = [];
+
+		// 1. Drain server-queued cart events (non-AJAX redirects).
+		if ( ! empty( $_COOKIE['woocommerce_items_in_cart'] ) || is_cart() || is_checkout() || is_user_logged_in() ) {
+			foreach ( $this->drain_session_events() as $queued ) {
+				$events[] = $queued;
+			}
+		}
+
+		// 2. Single product page -> contentView (+ variation map for customizeProduct).
+		$variations_map = [];
+		if ( is_product() ) {
+			$product = wc_get_product( get_the_ID() );
+			if ( $product instanceof WC_Product ) {
+				$events[] = [
+					'event'   => 'contentView',
+					'payload' => $this->build_product_item( $product, 1.0 ),
+				];
+
+				if ( $product->is_type( 'variable' ) && $product instanceof WC_Product_Variable ) {
+					foreach ( $product->get_children() as $child_id ) {
+						$variation = wc_get_product( $child_id );
+						if ( $variation instanceof WC_Product ) {
+							$variations_map[ (string) $child_id ] = $this->build_product_item( $variation, 1.0 );
+						}
+					}
+				}
+			}
+		}
+
+		// 3. Product category page -> categorySelection.
+		if ( is_product_category() ) {
+			$term = get_queried_object();
+			if ( $term instanceof WP_Term ) {
+				$ancestors = array_reverse( get_ancestors( $term->term_id, 'product_cat', 'taxonomy' ) );
+				$names     = [];
+				foreach ( $ancestors as $ancestor_id ) {
+					$ancestor = get_term( $ancestor_id, 'product_cat' );
+					if ( $ancestor && ! is_wp_error( $ancestor ) ) {
+						$names[] = wp_strip_all_tags( $ancestor->name );
+					}
+				}
+				$names[] = wp_strip_all_tags( $term->name );
+
+				$events[] = [
+					'event'   => 'categorySelection',
+					'payload' => [
+						'id'          => (string) $term->term_id,
+						'name'        => wp_strip_all_tags( $term->name ),
+						'category'    => implode( '|', $names ),
+						'contentType' => 'Page',
+					],
+				];
+			}
+		}
+
+		// 4. Search results page -> search.
+		if ( is_search() ) {
+			$query_str = trim( (string) get_search_query( false ) );
+			if ( '' !== $query_str ) {
+				global $wp_query;
+				$contents = [];
+				if ( $wp_query instanceof WP_Query && ! empty( $wp_query->posts ) ) {
+					foreach ( $wp_query->posts as $post_obj ) {
+						if ( 'product' === $post_obj->post_type ) {
+							$prod = wc_get_product( $post_obj->ID );
+							if ( $prod instanceof WC_Product ) {
+								$contents[] = $this->build_product_item( $prod, 1.0 );
+							}
+						}
+						if ( count( $contents ) >= 20 ) {
+							break;
+						}
+					}
+				}
+
+				$search_payload = [
+					'searchString' => $query_str,
+					'contentType'  => 'Product',
+					'currency'     => $currency,
+					'totalResults' => $wp_query instanceof WP_Query ? (int) $wp_query->found_posts : count( $contents ),
+				];
+				if ( ! empty( $contents ) ) {
+					$search_payload['contents'] = $contents;
+				}
+
+				$events[] = [
+					'event'   => 'search',
+					'payload' => $search_payload,
+				];
+			}
+		}
+
+		// 5. Checkout page (excluding thank-you) -> initiateCheckout + checkout context.
+		$checkout_context = null;
+		if ( is_checkout() && ! is_wc_endpoint_url( 'order-received' ) ) {
+			$cart_data = $this->get_cart_payload_data();
+			if ( ! empty( $cart_data['contents'] ) ) {
+				$checkout_context = [
+					'contents'    => $cart_data['contents'],
+					'revenue'     => $cart_data['revenue'],
+					'currency'    => $currency,
+					'contentType' => 'Product',
+				];
+
+				$events[] = [
+					'event'   => 'initiateCheckout',
+					'payload' => array_merge( $checkout_context, [ 'step' => 1 ] ),
+				];
+			}
+		}
+
+		// 6. Thank-you page -> purchase (HPOS-compatible, order-key verified, deduplicated).
+		$email_hash = '';
+		if ( is_wc_endpoint_url( 'order-received' ) ) {
+			$order_id     = absint( get_query_var( 'order-received' ) );
+			$order        = $order_id ? wc_get_order( $order_id ) : false;
+			$provided_key = isset( $_GET['key'] ) ? sanitize_text_field( wp_unslash( $_GET['key'] ) ) : '';
+
+			if ( $order instanceof WC_Order && '' !== $provided_key && hash_equals( $order->get_order_key(), $provided_key ) ) {
+				$billing_email = strtolower( trim( (string) $order->get_billing_email() ) );
+				if ( '' !== $billing_email && is_email( $billing_email ) ) {
+					$email_hash = sha1( $billing_email );
+				}
+
+				if ( ! $order->get_meta( self::PURCHASE_META_KEY ) ) {
+					$order_contents = [];
+					foreach ( $order->get_items( 'line_item' ) as $item ) {
+						if ( ! ( $item instanceof WC_Order_Item_Product ) ) {
+							continue;
+						}
+						$qty        = (float) $item->get_quantity();
+						$qty        = $qty > 0 ? $qty : 1.0;
+						$line_gross = (float) $item->get_total() + (float) $item->get_total_tax();
+						$unit_price = round( $line_gross / $qty, 2 );
+						$prod       = $item->get_product();
+
+						if ( $prod instanceof WC_Product ) {
+							$order_contents[] = $this->build_product_item( $prod, $qty, $unit_price );
+						} else {
+							$order_contents[] = [
+								'id'             => (string) $item->get_product_id(),
+								'contentType'    => 'Product',
+								'name'           => wp_strip_all_tags( $item->get_name() ),
+								'unit'           => $this->get_unit_label(),
+								'unitPrice'      => $unit_price,
+								'totalItemPrice' => round( $line_gross, 2 ),
+								'currency'       => $order->get_currency(),
+								'quantity'       => $qty,
+							];
+						}
+					}
+
+					if ( ! empty( $order_contents ) ) {
+						$is_failed = $order->has_status( [ 'failed', 'cancelled' ] );
+						$events[]  = [
+							'event'   => 'purchase',
+							'payload' => [
+								'contents'    => $order_contents,
+								'currency'    => $order->get_currency(),
+								'revenue'     => round( (float) $order->get_total(), 2 ),
+								'orderNumber' => (string) $order->get_order_number(),
+								'contentType' => 'Product',
+								'step'        => $is_failed ? -1 : 4,
+							],
+						];
+
+						$order->update_meta_data( self::PURCHASE_META_KEY, '1' );
+						$order->save();
+					}
+				}
+			}
+		}
+
+		// 7. Logged-in user hashed email (only on non-cached logged-in requests).
+		if ( '' === $email_hash && is_user_logged_in() ) {
+			$user = wp_get_current_user();
+			if ( $user && ! empty( $user->user_email ) && is_email( $user->user_email ) ) {
+				$email_hash = sha1( strtolower( trim( $user->user_email ) ) );
+			}
+		}
+
+		/**
+		 * Filter the CookieYes consent category required to activate Full Barion Pixel marketing events.
+		 *
+		 * @param string $category Default CookieYes category slug ('advertisement').
+		 */
+		$consent_category = sanitize_key( (string) apply_filters( 'bfpw_consent_category', 'advertisement' ) );
+		if ( '' === $consent_category ) {
+			$consent_category = 'advertisement';
+		}
+
+		return [
+			'events'          => $events,
+			'emailHash'       => $email_hash,
+			'checkoutContext' => $checkout_context,
+			'variationsMap'   => $variations_map,
+			'isCheckout'      => is_checkout() && ! is_wc_endpoint_url( 'order-received' ),
+			'consentCategory' => $consent_category,
+		];
+	}
+}
+
+BFPW_Full_Barion_Pixel::instance();

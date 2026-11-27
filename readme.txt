@@ -1,0 +1,34 @@
+=== Barion Full Pixel for WooCommerce ===
+Contributors: lugosidomotor
+Tags: barion, barion pixel, woocommerce, gdpr, cookieyes, analytics
+Requires at least: 6.0
+Tested up to: 6.8
+Requires PHP: 8.0
+Stable tag: 1.0.0
+License: GPLv2 or later
+License URI: https://www.gnu.org/licenses/gpl-2.0.html
+
+Lightweight, zero-dependency Full Barion Pixel e-commerce event tracking for WooCommerce with strict GDPR consent gating (CookieYes & WP Consent API).
+
+== Description ==
+
+Builds directly on top of your existing Barion Payment Gateway Base Pixel (`window.bp()`) to implement all mandatory and recommended Full Barion Pixel e-commerce events so your WooCommerce store can qualify for Barion Advanced transaction fee tiers.
+
+Features:
+* Strict opt-in GDPR consent gate for CookieYes and WP Consent API (`grantConsent`, `rejectConsent`, `revokeConsent`)
+* Complete funnel tracking: `contentView`, `customizeProduct`, `categorySelection`, `search`, `addToCart`, `removeFromCart`, `initiateCheckout`, `addPaymentInfo`, `initiatePurchase`, `purchase`
+* Privacy-first SHA-1 `setEncryptedEmail` identity tracking (never transmits raw emails)
+* WooCommerce HPOS compatible with order-key verification and purchase deduplication
+* Zero external dependencies, zero custom SQL queries, zero custom AJAX/REST endpoints
+
+== Installation ==
+
+1. Download `barion-full-pixel-woocommerce.zip` from the latest GitHub Release.
+2. In WordPress Admin, navigate to Plugins -> Add New -> Upload Plugin.
+3. Upload the ZIP file, install, and activate.
+4. Purge your page cache (e.g., WP Rocket).
+
+== Changelog ==
+
+= 1.0.0 =
+* Initial release.
