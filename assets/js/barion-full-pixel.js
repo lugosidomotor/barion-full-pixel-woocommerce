@@ -438,12 +438,11 @@
   }
 
   /**
-   * Consume queued addToCart / removeFromCart events embedded in WooCommerce cart fragments.
-   * WooCommerce caches fragments in sessionStorage and replays them on every page load;
-   * eventId deduplication ensures each cart mutation is dispatched strictly once.
+   * Consume queued addToCart / removeFromCart events embedded either in WooCommerce
+   * AJAX cart fragments (#bfpw-cart-events) or in classic cart.js XHR DOM swaps
+   * (.bfpw-inline-cart-events). eventId deduplication ensures each mutation fires strictly once.
    */
-  function processCartFragmentEvents() {
-    var el = document.getElementById('bfpw-cart-events');
+  function consumeEventScriptElement(el) {
     if (!el) {
       return;
     }
@@ -460,12 +459,23 @@
         for (var i = 0; i < list.length; i++) {
           var item = list[i];
           if (item && item.event && item.payload) {
-            trackEvent(item.event, item.payload, item.eventId);
+            trackEvent(item.event, item.payload, item.eventId, false);
           }
         }
       }
     } catch (e) {
       // Ignore malformed JSON.
+    }
+  }
+
+  function processCartFragmentEvents() {
+    consumeEventScriptElement(document.getElementById('bfpw-cart-events'));
+
+    if (typeof document.querySelectorAll === 'function') {
+      var inlineEls = document.querySelectorAll('script.bfpw-inline-cart-events');
+      for (var i = 0; i < inlineEls.length; i++) {
+        consumeEventScriptElement(inlineEls[i]);
+      }
     }
   }
 
@@ -509,9 +519,12 @@
       return;
     }
 
-    $(document.body).on('added_to_cart removed_from_cart wc_fragments_refreshed wc_fragments_loaded', function () {
-      processCartFragmentEvents();
-    });
+    $(document.body).on(
+      'added_to_cart removed_from_cart wc_fragments_refreshed wc_fragments_loaded updated_wc_div wc_cart_emptied item_removed_from_classic_cart',
+      function () {
+        processCartFragmentEvents();
+      }
+    );
 
     if (data.variationsMap && Object.keys(data.variationsMap).length > 0) {
       $('form.variations_form').on('found_variation', function (_evt, variation) {

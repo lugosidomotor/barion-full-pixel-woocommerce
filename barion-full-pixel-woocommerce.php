@@ -3,7 +3,7 @@
  * Plugin Name: Barion Full Pixel for WooCommerce
  * Plugin URI: https://github.com/lugosidomotor/barion-full-pixel-woocommerce
  * Description: Lightweight, zero-dependency Full Barion Pixel e-commerce event tracking for WooCommerce with strict GDPR consent gating (CookieYes & WP Consent API). Builds on top of the existing Barion Payment Gateway Base Pixel.
- * Version: 1.0.2
+ * Version: 1.0.3
  * Author: Dömötör Lugosi
  * Author URI: https://github.com/lugosidomotor
  * Requires at least: 6.0
@@ -21,7 +21,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 final class BFPW_Full_Barion_Pixel {
 
-	private const VERSION           = '1.0.2';
+	private const VERSION           = '1.0.3';
 	private const SESSION_QUEUE_KEY = 'bfpw_barion_pixel_queue';
 	private const JSON_FLAGS        = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
 
@@ -64,8 +64,19 @@ final class BFPW_Full_Barion_Pixel {
 		add_action( 'woocommerce_add_to_cart', [ $this, 'on_add_to_cart' ], 20, 6 );
 		add_action( 'woocommerce_remove_cart_item', [ $this, 'on_remove_cart_item' ], 20, 2 );
 		add_filter( 'woocommerce_add_to_cart_fragments', [ $this, 'inject_cart_fragments' ], 20 );
+		add_action( 'woocommerce_after_cart_table', [ $this, 'render_inline_cart_events' ], 20 );
+		add_action( 'woocommerce_cart_is_empty', [ $this, 'render_inline_cart_events' ], 20 );
 		add_action( 'wp_enqueue_scripts', [ $this, 'enqueue_assets' ], 30 );
+		add_action( 'woocommerce_before_thankyou', [ $this, 'render_thankyou_data' ], 20, 1 );
 		add_action( 'woocommerce_thankyou', [ $this, 'render_thankyou_data' ], 20, 1 );
+	}
+
+	/**
+	 * Detect jQuery/browser XHR requests (such as classic WooCommerce cart.js AJAX GET/POST updates).
+	 */
+	private function is_xhr_request(): bool {
+		return isset( $_SERVER['HTTP_X_REQUESTED_WITH'] )
+			&& 'xmlhttprequest' === strtolower( sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_REQUESTED_WITH'] ) ) );
 	}
 
 	/**
@@ -400,6 +411,27 @@ final class BFPW_Full_Barion_Pixel {
 	}
 
 	/**
+	 * Output queued cart events inside the swapped cart DOM during classic cart.js XHR updates.
+	 *
+	 * WooCommerce's cart.js fetches the cart URL via XHR and only swaps `.woocommerce-cart-form`
+	 * (or `.woocommerce` when emptied), discarding `<head>`/`<footer>` inline scripts. Rendering
+	 * queued events inside `woocommerce_after_cart_table` / `woocommerce_cart_is_empty` preserves
+	 * `removeFromCart` reliably even when the last item is removed under WP Rocket.
+	 */
+	public function render_inline_cart_events(): void {
+		if ( ! $this->is_xhr_request() || ! $this->has_barion_pixel_id() ) {
+			return;
+		}
+
+		$events = $this->drain_session_events();
+		if ( empty( $events ) ) {
+			return;
+		}
+
+		echo '<script class="bfpw-inline-cart-events" type="application/json">' . $this->encode_json_for_script( $events ) . '</script>' . "\n";
+	}
+
+	/**
 	 * Output thank-you purchase payload strictly inside `woocommerce_thankyou`.
 	 *
 	 * WooCommerce only executes `woocommerce_thankyou` (inside checkout/thankyou.php)
@@ -526,9 +558,10 @@ final class BFPW_Full_Barion_Pixel {
 		$currency = get_woocommerce_currency();
 		$events   = [];
 
-		// 1. Drain server-queued cart events only on uncacheable pages (prevents WP Rocket cache pollution).
+		// 1. Drain server-queued cart events only on uncacheable non-XHR pages
+		// (prevents WP Rocket cache pollution and avoids draining into discarded cart.js XHR HTML).
 		$is_post_request = isset( $_SERVER['REQUEST_METHOD'] ) && 'POST' === strtoupper( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) );
-		if ( is_cart() || is_checkout() || is_user_logged_in() || $is_post_request ) {
+		if ( ! $this->is_xhr_request() && ( is_cart() || is_checkout() || is_user_logged_in() || $is_post_request ) ) {
 			foreach ( $this->drain_session_events() as $queued ) {
 				$events[] = $queued;
 			}

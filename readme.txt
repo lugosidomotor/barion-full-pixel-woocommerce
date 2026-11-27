@@ -4,7 +4,7 @@ Tags: barion, barion pixel, woocommerce, gdpr, cookieyes, analytics
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 8.0
-Stable tag: 1.0.2
+Stable tag: 1.0.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -29,6 +29,10 @@ Features:
 4. Purge your page cache (e.g., WP Rocket).
 
 == Changelog ==
+
+= 1.0.3 =
+* Fixed failed order `purchase` (`step: -1`) under Flatsome by also hooking `woocommerce_before_thankyou`.
+* Fixed classic cart page `removeFromCart` tracking during `cart.js` XHR updates (including last-item removal under WP Rocket) via `woocommerce_after_cart_table` and `woocommerce_cart_is_empty`.
 
 = 1.0.2 =
 * Security: moved thank-you order data emission strictly into `woocommerce_thankyou` so no order data is ever rendered when WooCommerce requires login or guest email verification.

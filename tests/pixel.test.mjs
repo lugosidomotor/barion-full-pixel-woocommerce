@@ -27,6 +27,7 @@ function simulatePageLoad({
   const bodyListeners = {};
   const fragmentEl = { textContent: fragmentJson };
   const thankYouEl = thankYouJson !== null ? { textContent: thankYouJson } : null;
+  const inlineCartEls = [];
 
   const jQuery = function (target) {
     return {
@@ -56,6 +57,10 @@ function simulatePageLoad({
     },
     querySelector() {
       return null;
+    },
+    querySelectorAll(sel) {
+      if (sel === 'script.bfpw-inline-cart-events') return inlineCartEls;
+      return [];
     },
   };
 
@@ -96,6 +101,9 @@ function simulatePageLoad({
 
   return {
     bpCalls,
+    pushInlineCartEvent(json) {
+      inlineCartEls.push({ textContent: json });
+    },
     triggerBody(eventName) {
       for (const fn of bodyListeners[eventName] || []) {
         fn();
@@ -229,16 +237,52 @@ function simulatePageLoad({
   assert.equal(reloadLoad.bpCalls.filter((c) => c[1] === 'purchase').length, 0, 'Expected 0 duplicate purchase events on reload');
 }
 
-// 4. Static PHP security, status & bp.js schema assertions
+// 4. Classic cart.js XHR removal (inline .bfpw-inline-cart-events swapped into cart DOM)
+{
+  const sharedSessionStorage = {};
+  const page = simulatePageLoad({
+    sessionStore: sharedSessionStorage,
+    cookie: 'cookieyes-consent=action:yes,advertisement:yes',
+  });
+
+  page.pushInlineCartEvent(
+    JSON.stringify([
+      {
+        eventId: 'evt-rem-777',
+        event: 'removeFromCart',
+        payload: {
+          id: 'SKU-7',
+          contentType: 'Product',
+          name: 'Lamp',
+          unit: 'db',
+          unitPrice: 25000,
+          totalItemPrice: 25000,
+          currency: 'HUF',
+          quantity: 1,
+        },
+      },
+    ])
+  );
+  page.triggerBody('item_removed_from_classic_cart');
+  page.triggerBody('wc_cart_emptied');
+
+  const remCalls = page.bpCalls.filter((c) => c[0] === 'track' && c[1] === 'removeFromCart');
+  assert.equal(remCalls.length, 1, 'Expected exactly 1 removeFromCart from classic cart.js XHR swap');
+}
+
+// 5. Static PHP security, status & bp.js schema assertions
 {
   assert.match(phpSrc, /if\s*\(\s*'content_view'\s*!==\s*\$context\s*\)\s*\{\s*\$item\['totalItemPrice'\]/, 'totalItemPrice must be excluded for content_view context');
   assert.match(phpSrc, /if\s*\(\s*'cart_action'\s*!==\s*\$context\s*\)\s*\{[\s\S]*?\$item\['imageUrl'\]/, 'imageUrl must be excluded for cart_action context');
   assert.match(phpSrc, /JSON_HEX_TAG\s*\|\s*JSON_HEX_AMP\s*\|\s*JSON_HEX_APOS\s*\|\s*JSON_HEX_QUOT/, 'JSON_HEX_* flags must be used for inline script JSON');
-  assert.match(phpSrc, /add_action\(\s*'woocommerce_thankyou'/, 'Thank-you data must render strictly inside woocommerce_thankyou after WC access checks');
+  assert.match(phpSrc, /add_action\(\s*'woocommerce_before_thankyou'/, 'Must hook woocommerce_before_thankyou so failed orders fire step -1 under Flatsome');
+  assert.match(phpSrc, /add_action\(\s*'woocommerce_thankyou'/, 'Must also hook woocommerce_thankyou as fallback');
+  assert.match(phpSrc, /add_action\(\s*'woocommerce_after_cart_table'/, 'Must emit inline cart events for classic cart.js XHR updates');
+  assert.match(phpSrc, /add_action\(\s*'woocommerce_cart_is_empty'/, 'Must emit inline cart events when last cart item is removed');
   assert.doesNotMatch(phpSrc, /\$_GET\['key'\]/, 'Must not bypass WooCommerce thank-you login/email checks with manual $_GET[key] reads');
   assert.doesNotMatch(phpSrc, /update_meta_data\(/, 'Must not burn server-side purchase meta before browser pixel execution');
   assert.match(phpSrc, /'barion'\s*===\s*\$order->get_payment_method\(\)/, 'Barion orders must require is_paid() before emitting successful purchase');
   assert.doesNotMatch(phpSrc, /\$_COOKIE\['woocommerce_items_in_cart'\]/, 'Must not drain session queue on cacheable pages based on woocommerce_items_in_cart cookie');
 }
 
-console.log('PASS: Fragment dedup, GDPR consent gate, thank-you gating/dedup, and bp.js schema assertions all passed.');
+console.log('PASS: Fragment dedup, classic cart removal, GDPR consent gate, thank-you gating/dedup, and bp.js schema assertions all passed.');

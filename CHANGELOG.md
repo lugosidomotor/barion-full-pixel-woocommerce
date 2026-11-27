@@ -2,6 +2,12 @@
 
 All notable changes to **Barion Full Pixel for WooCommerce** will be documented in this file.
 
+## [1.0.3] - 2026-11-27
+
+### Fixed
+- **Failed order `purchase` (`step: -1`) under Flatsome:** Hooked `woocommerce_before_thankyou` in addition to `woocommerce_thankyou` (guarded by `$thankyou_rendered`). Flatsome's custom `checkout/thankyou.php` only invokes `woocommerce_thankyou` in the non-failed branch, whereas `woocommerce_before_thankyou` runs for all verified orders (including `failed`).
+- **Classic cart page `removeFromCart` tracking:** Classic WooCommerce `cart.js` removes items via an XHR GET request and swaps only `.woocommerce-cart-form` (or `.woocommerce` when emptied), discarding `<script>` tags in `<head>`/`<footer>`. The plugin now skips draining the session queue into `window.bfpwPixelData` during XHR requests and instead emits `<script class="bfpw-inline-cart-events">` inside `woocommerce_after_cart_table` and `woocommerce_cart_is_empty`, consumed on `updated_wc_div`, `wc_cart_emptied`, and `item_removed_from_classic_cart`.
+
 ## [1.0.2] - 2026-11-27
 
 ### Security
